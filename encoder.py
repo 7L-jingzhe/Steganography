@@ -1,21 +1,18 @@
 import cv2
 import struct
-import os
 
 
 def read_binary_file(file_path):
     """
-    读取二进制文件并返回文件内容和后缀名
+    读取二进制文件并返回文件内容
     """
     try:
         with open(file_path, "rb") as file:
             binary_data = file.read()
 
-        # 获取文件后缀名
-        _, file_extension = os.path.splitext(file_path)
-        file_extension = file_extension.lstrip(".")  # 去掉点号
+        file_name = file_path.split("/")[-1]
 
-        return binary_data, file_extension
+        return binary_data, file_name
     except FileNotFoundError:
         print(f"错误：找不到文件 {file_path}")
         return None, None
@@ -38,23 +35,29 @@ def binary_data_to_bit_list(binary_data):
     return data_list
 
 
-def build_header_info(file_extension, data_size_bits):
+def build_header_info(file_extension, data_size_bits, mode=False):
     """
     构建头部信息位列表
     """
     header_list = []
 
-    # 文件后缀名
-    extension_bytes = file_extension.encode("ascii")
+    # 文件名
+    extension_bytes = file_extension.encode("utf-8")
     extension_length = len(extension_bytes)
 
     # 数据大小（32位无符号整数）
     data_size_bytes = struct.pack(">I", data_size_bits)  # 大端序，4字节
 
-    # 添加文件后缀名长度（1字节）
+    # 添加大文件判断
+    if not mode:
+        header_list.append(0)
+    else:
+        header_list.append(1)
+
+    # 添加文件名长度（1字节）
     header_list.extend([int(bit) for bit in format(extension_length, "08b")])
 
-    # 添加文件后缀名
+    # 添加文件名
     for byte in extension_bytes:
         header_list.extend([int(bit) for bit in format(byte, "08b")])
 
@@ -67,7 +70,7 @@ def build_header_info(file_extension, data_size_bits):
 
 def load_image(image_path):
     """
-    加载图片并确保有透明度通道
+    加载图片并自适应通道数量
     """
     try:
         img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
@@ -76,10 +79,10 @@ def load_image(image_path):
             return None
 
         # 检查图片格式，确保有透明度通道
-        if img.shape[2] < 4:
-            print("警告：输入图片没有透明度通道，将创建带透明度通道的图片")
-            # 如果图片没有透明度通道，转换为RGBA格式
-            img = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+        # if img.shape[2] < 4:
+        #     print("警告：输入图片没有透明度通道，将创建带透明度通道的图片")
+        #     # 如果图片没有透明度通道，转换为RGBA格式
+        #     img = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
 
         return img
     except Exception as e:
@@ -87,14 +90,19 @@ def load_image(image_path):
         return None
 
 
-def transform_value(value, bit):
+def transform_value(pixel, bit_list):
     """
-    将位数据写如到对应的通道值中
+    将位数据写入到对应的通道值中
     """
-    if bit == 0:
-        return value & 0b11111110  # 二进制最后一位置0
-    else:
-        return value | 0b00000001  # 二进制最后一位置1
+    n = min(len(pixel), len(bit_list))
+    for i in range(n):
+        # 处理通道值
+        if bit_list[i] == 0:
+            pixel[i] = pixel[i] & 0b11111110  # 二进制最后一位置0
+        else:
+            pixel[i] = pixel[i] | 0b00000001  # 二进制最后一位置1
+
+    return pixel
 
 
 def embed_bits_into_image(img, full_data_list):
@@ -104,7 +112,7 @@ def embed_bits_into_image(img, full_data_list):
     height, width, channels = img.shape
 
     # 计算图片最大可容纳的数据量
-    max_capacity = height * width * 4  # 每个像素有4个通道
+    max_capacity = height * width * channels
     if len(full_data_list) > max_capacity:
         print(f"错误：数据量({len(full_data_list)}位)超过图片容量({max_capacity}位)")
         return None, 0
@@ -112,39 +120,30 @@ def embed_bits_into_image(img, full_data_list):
     # 定义指针，记录数据列表上的读取位置
     pointer = 0
 
-    # 按每个像素的r、g、b和透明度通道的顺序遍历图片的每个像素
+    # 按每个像素的通道的顺序遍历图片的每个像素
     for y in range(height):
         for x in range(width):
-            # 获取当前像素的BGR和透明度值
-            # OpenCV的通道顺序是B,G,R,A
-            b, g, r, a = img[y, x]
-
-            # 处理蓝色通道
-            if pointer < len(full_data_list):
-                b = transform_value(b, full_data_list[pointer])
-                pointer += 1
-
-            # 处理绿色通道
-            if pointer < len(full_data_list):
-                g = transform_value(g, full_data_list[pointer])
-                pointer += 1
-
-            # 处理红色通道
-            if pointer < len(full_data_list):
-                r = transform_value(r, full_data_list[pointer])
-                pointer += 1
-
-            # 处理透明度通道
-            if pointer < len(full_data_list):
-                a = transform_value(a, full_data_list[pointer])
-                pointer += 1
-
-            # 更新像素值
-            img[y, x] = [b, g, r, a]
-
-            # 如果数据已经全部编码完成，提前退出循环
+            # 检查是否还有数据需要编码
             if pointer >= len(full_data_list):
                 break
+
+            # 获取当前像素的通道值
+            pixel = img[y, x].copy()  # 使用copy避免修改原数组
+
+            # 计算这个像素可以编码多少位数据
+            bits_to_encode = min(channels, len(full_data_list) - pointer)
+
+            # 提取需要编码的位数据
+            bit_list = full_data_list[pointer : pointer + bits_to_encode]
+
+            # 更新像素值
+            transformed_pixel = transform_value(pixel, bit_list)
+            img[y, x] = transformed_pixel
+
+            # 更新指针位置
+            pointer += bits_to_encode
+
+        # 检查是否已经编码完所有数据
         if pointer >= len(full_data_list):
             break
 
@@ -163,14 +162,20 @@ def save_image(img, output_path):
         return False
 
 
-def encryption(
-    input_file="input.txt", image_file="input.png", output_file="output.png"
-):
+def encoder(input_file="input.txt", image_file="input.png", output_file="output.png"):
     """
     主函数：进行加密，将数据编码到图片中
+    ***警告***
+        不要输出jpg格式的图片，jpg图片是有损压缩，无法有效储存数据
     """
+    # 输出格式检查
+    file_name, file_extension = output_file.split(".")
+    if file_extension == "jpg":
+        print("警告：输出图片不能为jpg格式，默认改为png")
+        output_file = file_name + ".png"
+
     # 读取二进制文件
-    binary_data, file_extension = read_binary_file(input_file)
+    binary_data, file_name = read_binary_file(input_file)
     if binary_data is None:
         return
 
@@ -181,13 +186,13 @@ def encryption(
     data_list = binary_data_to_bit_list(binary_data)
 
     # 构建头部信息
-    header_list = build_header_info(file_extension, data_size_bits)
+    header_list = build_header_info(file_name, data_size_bits)
 
     # 将头部信息和数据合并
     full_data_list = header_list + data_list
 
     print(f"成功读取数据，共 {len(full_data_list)} 位二进制数据")
-    print(f"文件后缀名: {file_extension}")
+    print(f"文件名: {file_name}")
     print(f"数据大小: {data_size_bits} 位")
 
     # 加载图片
@@ -201,10 +206,10 @@ def encryption(
     # 将数据嵌入图片
     encoded_img, encoded_bits = embed_bits_into_image(img, full_data_list)
     if encoded_img is None:
-        return
+        return img, binary_data, file_name
 
     # 计算图片最大可容纳的数据量
-    max_capacity = height * width * 4  # 每个像素有4个通道
+    max_capacity = height * width * channels
 
     # 保存图片
     success = save_image(encoded_img, output_file)
@@ -217,7 +222,13 @@ def encryption(
     else:
         print("错误：保存图片失败")
 
+    return True
+
 
 if __name__ == "__main__":
     # 执行编码
-    encryption()
+    encoder(
+        input_file="input/431潘子林实验一.docx",
+        image_file="input/input.png",
+        output_file="output/output.jpg",
+    )
