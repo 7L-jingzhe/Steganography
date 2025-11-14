@@ -1,234 +1,204 @@
+import encoder_lite as ecl
+import os
 import cv2
-import struct
+import numpy as np
 
 
-def read_binary_file(file_path):
+def get_image_files():
     """
-    读取二进制文件并返回文件内容
+    获取input/image文件夹中的图片文件列表
     """
+    image_folder = "input/image"
+    image_files = []
+
+    # 确保image文件夹存在
+    if not os.path.exists(image_folder):
+        print(f"错误：{image_folder}文件夹不存在")
+        return []
+
+    # 获取所有图片文件
+    for file in os.listdir(image_folder):
+        file_path = os.path.join(image_folder, file)
+        if os.path.isfile(file_path) and file.lower().endswith(
+            (".png", ".jpg", ".jpeg")
+        ):
+            image_files.append(file)
+
+    if not image_files:
+        print("错误：input/image文件夹中没有找到图片文件")
+        return []
+
+    return image_files
+
+
+def calculate_image_capacity(image_path):
+    """
+    计算图片容量（以位为单位）
+    """
+    # 使用imdecode读取图片，避免中文路径问题
     try:
-        with open(file_path, "rb") as file:
-            binary_data = file.read()
+        with open(image_path, "rb") as f:
+            img_array = np.frombuffer(f.read(), np.uint8)
+            img = cv2.imdecode(img_array, cv2.IMREAD_UNCHANGED)
 
-        file_name = file_path.split("/")[-1]
+        if img is None:
+            print(f"错误：无法读取图片文件 {image_path}")
+            return 0
 
-        return binary_data, file_name
-    except FileNotFoundError:
-        print(f"错误：找不到文件 {file_path}")
-        return None, None
+        height, width, channels = img.shape
+        return height * width * channels
     except Exception as e:
-        print(f"读取文件时发生错误：{e}")
-        return None, None
+        print(f"读取图片时发生错误：{e}")
+        return 0
 
 
-def binary_data_to_bit_list(binary_data):
+def calculate_segment_capacities(image_files, file_name):
     """
-    将二进制数据转换为位列表
+    计算每个图片段的数据容量
     """
-    data_list = []
-    for byte in binary_data:
-        # 将每个字节转换为8位二进制字符串
-        binary_byte = format(byte, "08b")
-        # 将每个位添加到数据列表
-        for bit in binary_byte:
-            data_list.append(int(bit))
-    return data_list
+    segment_capacities = []
+
+    for i, image_file in enumerate(image_files):
+        image_path = f"input/image/{image_file}"
+        image_capacity = calculate_image_capacity(image_path)
+
+        if image_capacity == 0:
+            continue  # 跳过无法读取的图片
+
+        # 构建分段文件名并计算头部信息长度
+        segment_file_name = f"{file_name}/{i}"
+        header_length = len(ecl.build_header_info(segment_file_name, 0, mode=True))
+
+        # 计算可用于数据的容量
+        data_capacity = image_capacity - header_length
+        segment_capacities.append(data_capacity)
+
+    return segment_capacities
 
 
-def build_header_info(file_extension, data_size_bits, mode=False):
+def split_data_into_segments(data_list, segment_capacities):
     """
-    构建头部信息位列表
+    将数据分割成多个段
     """
-    header_list = []
+    data_segments = []
+    remaining_data = data_list.copy()
 
-    # 文件名
-    extension_bytes = file_extension.encode("utf-8")
-    extension_length = len(extension_bytes)
+    for capacity in segment_capacities:
+        if not remaining_data:
+            break
 
-    # 数据大小（32位无符号整数）
-    data_size_bytes = struct.pack(">I", data_size_bits)  # 大端序，4字节
+        # 取出当前段的数据
+        segment_data = remaining_data[:capacity]
+        data_segments.append(segment_data)
 
-    # 添加大文件判断
-    if not mode:
-        header_list.append(0)
-    else:
-        header_list.append(1)
+        # 更新剩余数据
+        remaining_data = remaining_data[capacity:]
 
-    # 添加文件名长度（1字节）
-    header_list.extend([int(bit) for bit in format(extension_length, "08b")])
-
-    # 添加文件名
-    for byte in extension_bytes:
-        header_list.extend([int(bit) for bit in format(byte, "08b")])
-
-    # 添加数据大小（4字节）
-    for byte in data_size_bytes:
-        header_list.extend([int(bit) for bit in format(byte, "08b")])
-
-    return header_list
+    return data_segments
 
 
-def load_image(image_path):
+def encode_and_save_segment(image_file, file_name, segment_index, segment_data):
     """
-    加载图片并自适应通道数量
+    编码并保存单个数据段到图片中
     """
+    print("-" * 10)
+    # 构建分段文件名
+    segment_file_name = f"{file_name}/{segment_index}"
+
+    # 构建头部信息
+    header = ecl.build_header_info(segment_file_name, len(segment_data), mode=True)
+    full_data = header + segment_data
+
+    # 使用imdecode加载图片，避免中文路径问题
     try:
-        img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+        image_path = f"input/image/{image_file}"
+        with open(image_path, "rb") as f:
+            img_array = np.frombuffer(f.read(), np.uint8)
+            img = cv2.imdecode(img_array, cv2.IMREAD_UNCHANGED)
+
         if img is None:
             print(f"错误：无法读取图片文件 {image_path}")
             return None
-
-        # 检查图片格式，确保有透明度通道
-        # if img.shape[2] < 4:
-        #     print("警告：输入图片没有透明度通道，将创建带透明度通道的图片")
-        #     # 如果图片没有透明度通道，转换为RGBA格式
-        #     img = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
-
-        return img
     except Exception as e:
         print(f"读取图片时发生错误：{e}")
         return None
 
-
-def transform_value(pixel, bit_list):
-    """
-    将位数据写入到对应的通道值中
-    """
-    n = min(len(pixel), len(bit_list))
-    for i in range(n):
-        # 处理通道值
-        if bit_list[i] == 0:
-            pixel[i] = pixel[i] & 0b11111110  # 二进制最后一位置0
-        else:
-            pixel[i] = pixel[i] | 0b00000001  # 二进制最后一位置1
-
-    return pixel
-
-
-def embed_bits_into_image(img, full_data_list):
-    """
-    将位列表嵌入到图片中
-    """
-    height, width, channels = img.shape
-
-    # 计算图片最大可容纳的数据量
-    max_capacity = height * width * channels
-    if len(full_data_list) > max_capacity:
-        print(f"错误：数据量({len(full_data_list)}位)超过图片容量({max_capacity}位)")
-        return None, 0
-
-    # 定义指针，记录数据列表上的读取位置
-    pointer = 0
-
-    # 按每个像素的通道的顺序遍历图片的每个像素
-    for y in range(height):
-        for x in range(width):
-            # 检查是否还有数据需要编码
-            if pointer >= len(full_data_list):
-                break
-
-            # 获取当前像素的通道值
-            pixel = img[y, x].copy()  # 使用copy避免修改原数组
-
-            # 计算这个像素可以编码多少位数据
-            bits_to_encode = min(channels, len(full_data_list) - pointer)
-
-            # 提取需要编码的位数据
-            bit_list = full_data_list[pointer : pointer + bits_to_encode]
-
-            # 更新像素值
-            transformed_pixel = transform_value(pixel, bit_list)
-            img[y, x] = transformed_pixel
-
-            # 更新指针位置
-            pointer += bits_to_encode
-
-        # 检查是否已经编码完所有数据
-        if pointer >= len(full_data_list):
-            break
-
-    return img, pointer
-
-
-def save_image(img, output_path):
-    """
-    保存图片到文件
-    """
-    try:
-        success = cv2.imwrite(output_path, img)
-        return success
-    except Exception as e:
-        print(f"保存图片时发生错误：{e}")
-        return False
-
-
-def encoder(input_file="input.txt", image_file="input.png", output_file="output.png"):
-    """
-    主函数：进行加密，将数据编码到图片中
-    ***警告***
-        不要输出jpg格式的图片，jpg图片是有损压缩，无法有效储存数据
-    """
-    # 输出格式检查
-    file_name, file_extension = output_file.split(".")
-    if file_extension == "jpg":
-        print("警告：输出图片不能为jpg格式，默认改为png")
-        output_file = file_name + ".png"
-
-    # 读取二进制文件
-    binary_data, file_name = read_binary_file(input_file)
-    if binary_data is None:
-        return
-
-    # 计算数据大小（以位为单位）
-    data_size_bits = len(binary_data) * 8
-
-    # 将二进制数据转换为位列表
-    data_list = binary_data_to_bit_list(binary_data)
-
-    # 构建头部信息
-    header_list = build_header_info(file_name, data_size_bits)
-
-    # 将头部信息和数据合并
-    full_data_list = header_list + data_list
-
-    print(f"成功读取数据，共 {len(full_data_list)} 位二进制数据")
-    print(f"文件名: {file_name}")
-    print(f"数据大小: {data_size_bits} 位")
-
-    # 加载图片
-    img = load_image(image_file)
-    if img is None:
-        return
-
+    #
     height, width, channels = img.shape
     print(f"图片尺寸：{width}x{height}, 通道数：{channels}")
 
-    # 将数据嵌入图片
-    encoded_img, encoded_bits = embed_bits_into_image(img, full_data_list)
+    # 编码图片
+    encoded_img, _ = ecl.embed_bits_into_image(img, full_data)
     if encoded_img is None:
-        return img, binary_data, file_name
-
-    # 计算图片最大可容纳的数据量
-    max_capacity = height * width * channels
+        print(f"错误：第{segment_index + 1}张图片编码失败")
+        return None
 
     # 保存图片
-    success = save_image(encoded_img, output_file)
+    output_path = f"output/image/{image_file.split('.')[0]}.png"
+    success = ecl.save_image(encoded_img, output_path)
     if success:
-        print(f"成功编码数据到 {output_file}")
-        print(f"共编码了 {encoded_bits} 位二进制数据")
+        print(f"成功编码第{segment_index + 1}段数据到 {output_path}")
         print(
-            f"数据利用率：{encoded_bits}/{max_capacity} ({encoded_bits / max_capacity * 100:.2f}%)"
+            f"数据利用率：{len(full_data)}/{height * width * channels} ({(len(full_data) / (height * width * channels)) * 100:.2f}%)"
         )
+        return True  # 返回True表示成功，而不是返回图片数组
     else:
-        print("错误：保存图片失败")
+        print(f"错误：保存第{segment_index + 1}张图片失败")
+        return False
 
-    return True
+
+def process_large_file(img, data_list, file_name, image_files):
+    """
+    处理大文件，分多张图片存储
+    """
+
+    # 计算每个段的数据容量
+    segment_capacities = calculate_segment_capacities(image_files, file_name)
+
+    # 将数据分割成多个段
+    data_segments = split_data_into_segments(data_list, segment_capacities)
+
+    # 编码并保存每个数据段
+    success_count = 0
+
+    for i, (image_file, segment_data) in enumerate(zip(image_files, data_segments)):
+        if i >= len(data_segments):
+            break
+
+        success = encode_and_save_segment(image_file, file_name, i, segment_data)
+
+        if success:
+            success_count += 1
+
+    print(f"大文件分段编码完成，共使用了{success_count}张图片")
+
+
+def main():
+    """
+    主函数
+    """
+    # 获取图片文件列表
+    image_files = get_image_files()
+    if not image_files:
+        return
+
+    # 尝试编码到单张图片
+    img, data_list, file_name = ecl.encoder(
+        input_file="input/create-process.exe",
+        image_file=f"input/image/{image_files[0]}",  # 使用image文件夹中的图片
+        output_file="output/output.png",
+    )
+
+    if (img is True) or (img is None):
+        print("完成")
+        return
+
+    # 到这说明数据较大，得分多张图片加密
+    print(f"文件过大，需要分段存储: {file_name}")
+
+    # 处理大文件
+    process_large_file(img, data_list, file_name, image_files)
 
 
 if __name__ == "__main__":
-    # 执行编码
-    encoder(
-        input_file="input/431潘子林实验一.docx",
-        image_file="input/input.png",
-        output_file="output/output.jpg",
-    )
+    main()
