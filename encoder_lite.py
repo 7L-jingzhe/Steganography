@@ -152,11 +152,19 @@ def embed_bits_into_image(img, full_data_list):
 
 def save_image(img, output_path):
     """
-    保存图片到文件
+    保存图片到文件，支持中文路径
     """
     try:
-        success = cv2.imwrite(output_path, img)
-        return success
+        # 使用imencode将图像编码为内存缓冲区
+        success, encoded_image = cv2.imencode(".png", img)
+        if success:
+            # 将编码后的图像写入文件
+            with open(output_path, "wb") as f:
+                f.write(encoded_image)
+            return True
+        else:
+            print("图片编码失败")
+            return False
     except Exception as e:
         print(f"保存图片时发生错误：{e}")
         return False
@@ -169,15 +177,15 @@ def encoder(input_file="input.txt", image_file="input.png", output_file="output.
         不要输出jpg格式的图片，jpg图片是有损压缩，无法有效储存数据
     """
     # 输出格式检查
-    file_name, file_extension = output_file.split(".")
-    if file_extension == "jpg":
+    print(output_file)
+    if output_file.lower().endswith(".jpg"):
         print("警告：输出图片不能为jpg格式，默认改为png")
-        output_file = file_name + ".png"
+        output_file = output_file.replace(".jpg", ".png")
 
     # 读取二进制文件
     binary_data, file_name = read_binary_file(input_file)
     if binary_data is None:
-        return
+        return None, None, None
 
     # 计算数据大小（以位为单位）
     data_size_bits = len(binary_data) * 8
@@ -228,7 +236,7 @@ def encoder(input_file="input.txt", image_file="input.png", output_file="output.
 if __name__ == "__main__":
     # 执行编码
     encoder(
-        input_file="input/431潘子林实验一.docx",
-        image_file="input/input.png",
+        input_file="input/create-process.cpp",
+        image_file="input/image/input.png",
         output_file="output/output.jpg",
     )
